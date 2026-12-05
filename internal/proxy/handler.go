@@ -8,9 +8,11 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"time"
 )
 
 const maxRequestBodySize = 4 * 1024 * 1024
+const responseWriteTimeout = 10 * time.Second
 
 type Handler struct {
 	upstream  *UpstreamClient
@@ -109,6 +111,11 @@ func (h *Handler) HandleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if err := setResponseWriteDeadline(w); err != nil {
+		log.Printf("failed to set response deadline: %v", err)
+		return
+	}
+
 	if resp.ContentType != "" {
 		w.Header().Set("Content-Type", resp.ContentType)
 	}
@@ -145,10 +152,27 @@ func writeError(w http.ResponseWriter, status int, message string) {
 }
 
 func writeJSON(w http.ResponseWriter, status int, data any) {
+	if err := setResponseWriteDeadline(w); err != nil {
+		log.Printf("failed to set response deadline: %v", err)
+		return
+	}
+
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 
 	if err := json.NewEncoder(w).Encode(data); err != nil {
 		log.Printf("response encoding failed: %v", err)
 	}
+}
+
+func setResponseWriteDeadline(w http.ResponseWriter) error {
+	controller := http.NewResponseController(w)
+
+	err := controller.SetWriteDeadline(time.Now().Add(responseWriteTimeout))
+
+	if errors.Is(err, http.ErrNotSupported) {
+		return nil
+	}
+
+	return err
 }
