@@ -13,16 +13,47 @@ import (
 const maxRequestBodySize = 4 * 1024 * 1024
 
 type Handler struct {
-	upstream *UpstreamClient
+	upstream  *UpstreamClient
+	admission *AdmissionController
 }
 
 func NewHandler(upstream *UpstreamClient) *Handler {
-	return &Handler{
-		upstream: upstream,
+	handler, err := NewHandlerWithCapacity(upstream, 2)
+
+	if err != nil {
+		panic(err)
 	}
+
+	return handler
+}
+
+func NewHandlerWithCapacity(upstream *UpstreamClient, maxConcurrent int) (*Handler, error) {
+	admission, err := NewAdmissionController(maxConcurrent)
+
+	if err != nil {
+		return nil, err
+	}
+
+	return &Handler{
+		upstream:  upstream,
+		admission: admission,
+	}, nil
 }
 
 func (h *Handler) HandleChat(w http.ResponseWriter, r *http.Request) {
+	if !h.admission.TryAcquire() {
+		w.Header().Set("Retry-After", "1")
+
+		writeError(
+			w,
+			http.StatusServiceUnavailable,
+			"gateway concurrency limit reached",
+		)
+		return
+	}
+
+	defer h.admission.Release()
+
 	r.Body = http.MaxBytesReader(
 		w, r.Body, maxRequestBodySize,
 	)
