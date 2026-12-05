@@ -97,6 +97,13 @@ func handleDecodeError(w http.ResponseWriter, err error) {
 		return
 	}
 
+	var netErr net.Error
+
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		writeError(w, http.StatusRequestTimeout, "request body read timed out")
+		return
+	}
+
 	writeError(w, http.StatusBadRequest, "invalid JSON request body")
 }
 

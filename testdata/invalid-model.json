@@ -1,0 +1,10 @@
+{
+    "model": "nonexistent-model-123",
+    "messages": [
+        {
+            "role": "user",
+            "content": "Hello"
+        }
+    ],
+    "stream": false
+}
