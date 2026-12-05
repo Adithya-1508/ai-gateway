@@ -3,39 +3,35 @@ package main
 import (
 	"log"
 	"net/http"
-	"os"
-	"time"
 
 	"ai-gateway/internal/proxy"
 )
 
 func main() {
-	ollamaURL := os.Getenv("OLLAMA_URL")
-
-	if ollamaURL == "" {
-		ollamaURL = "http://127.0.0.1:11434"
+	config, err := loadConfig()
+	if err != nil {
+		log.Fatalf("configuration error: %v", err)
 	}
 
-	upstream := proxy.NewUpstreamClient(ollamaURL)
-	handler := proxy.NewHandler(upstream)
+	upstream := proxy.NewUpstreamClient(config.OllamaURL)
+
+	handler, err := proxy.NewHandlerWithCapacity(upstream, config.MaxConcurrentRequests)
+	if err != nil {
+		log.Fatalf("handler initialization failed: %v", err)
+	}
 
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /healthz", healthHandler)
-	mux.HandleFunc(
-		"POST /v1/chat/completions",
-		handler.HandleChat,
-	)
 
-	server := &http.Server{
-		Addr:              "127.0.0.1:8080",
-		Handler:           mux,
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       15 * time.Second,
-		IdleTimeout:       60 * time.Second,
-	}
+	mux.HandleFunc("POST /v1/chat/completions", handler.HandleChat)
 
-	log.Println("Ollama upstream:", ollamaURL)
+	server := newServer(config.Address, mux)
+
+	log.Println("Ollama upstream:", config.OllamaURL)
+
+	log.Println("Maximum concurrent requests:", config.MaxConcurrentRequests)
+
 	log.Println("Starting AI Gateway on", server.Addr)
 
 	if err := server.ListenAndServe(); err != nil {
