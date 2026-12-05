@@ -56,7 +56,7 @@ func (u *UpstreamClient) Chat(ctx context.Context, req ChatRequest) (*UpstreamRe
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRequestBodySize+1))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBodySize+1))
 	if err != nil {
 		return nil, fmt.Errorf("read upstream response: %w", err)
 	}
@@ -66,10 +66,14 @@ func (u *UpstreamClient) Chat(ctx context.Context, req ChatRequest) (*UpstreamRe
 	}
 
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		if !json.Valid(body) {
-			return nil, errors.New(
-				"upstream returned invalid JSON",
-			)
+		var completion ChatResponse
+
+		if err := json.Unmarshal(body, &completion); err != nil {
+			return nil, fmt.Errorf("decode upstream response: %w", err)
+		}
+
+		if err := completion.Validate(); err != nil {
+			return nil, fmt.Errorf("invalid upstream response: %w", err)
 		}
 	}
 
