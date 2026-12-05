@@ -1,0 +1,17 @@
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# Build artifacts
+bin/
+*.exe
+*.test
+coverage.out
+
+# IDE files
+.vscode/
+.idea/
+
+# Logs
+*.log

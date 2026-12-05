@@ -1,0 +1,2 @@
+ALTER TABLE request_logs
+ADD COLUMN is_streaming BOOLEAN NOT NULL DEFAULT FALSE;

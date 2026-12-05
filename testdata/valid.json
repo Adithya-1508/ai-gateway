@@ -1,0 +1,10 @@
+{
+    "model": "llama3.2",
+    "messages": [
+        {
+            "role": "user",
+            "content": "Explain database indexing."
+        }
+    ],
+    "stream": false
+}
