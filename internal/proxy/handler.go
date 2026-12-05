@@ -4,8 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"time"
@@ -43,14 +44,60 @@ func NewHandlerWithCapacity(upstream *UpstreamClient, maxConcurrent int) (*Handl
 }
 
 func (h *Handler) HandleChat(w http.ResponseWriter, r *http.Request) {
+
+	start := time.Now()
+
+	responseWriter := newStatusResponseWriter(w)
+	w = responseWriter
+
+	telemetry := RequestTelemetry{
+		Outcome: "incomplete",
+	}
+
+	defer func() {
+		telemetry.Timing.TotalDuration = time.Since(start)
+
+		telemetry.StatusCode = responseWriter.StatusCode()
+
+		if responseWriter.DeadlineError() != nil {
+			telemetry.DeliveryFailure = "deadline_failure"
+		} else if responseWriter.WriteError() != nil {
+			telemetry.DeliveryFailure = "response_write_failure"
+		}
+
+		if telemetry.DeliveryFailure != "" {
+			logger := slog.Default().With("request_id", telemetry.RequestID)
+
+			logger.Error("response_delivery_failed", "failure", telemetry.DeliveryFailure, "outcome", telemetry.Outcome)
+		}
+		telemetry.Log(slog.Default())
+	}()
+
+	requestID, err := NewRequestID()
+	if err != nil {
+		telemetry.Outcome = "request_id_failure"
+
+		writeError(w, http.StatusInternalServerError, "failed to initialize request")
+		return
+	}
+
+	telemetry.RequestID = requestID
+
+	logger := slog.Default().With(
+		slog.String("request_id", requestID),
+	)
+
+	w.Header().Set(RequestIDHeader, requestID)
+
+	r = r.WithContext(WithRequestID(r.Context(), requestID))
+
 	if !h.admission.TryAcquire() {
+
+		telemetry.Outcome = "capacity_exhausted"
+
 		w.Header().Set("Retry-After", "1")
 
-		writeError(
-			w,
-			http.StatusServiceUnavailable,
-			"gateway concurrency limit reached",
-		)
+		writeError(w, http.StatusServiceUnavailable, "gateway concurrency limit reached")
 		return
 	}
 
@@ -67,53 +114,91 @@ func (h *Handler) HandleChat(w http.ResponseWriter, r *http.Request) {
 	decoder.DisallowUnknownFields()
 
 	if err := decoder.Decode(&req); err != nil {
-		handleDecodeError(w, err)
+		status, message, outcome := classifyDecodeError(err)
+
+		telemetry.Outcome = outcome
+		writeError(w, status, message)
 		return
 	}
 
 	if err := decoder.Decode(new(any)); err != io.EOF {
-		handleDecodeError(w, err)
+		status, message, outcome := classifyDecodeError(err)
+
+		telemetry.Outcome = outcome
+		writeError(w, status, message)
 		return
 	}
 
 	if req == nil {
+
+		telemetry.Outcome = "invalid_request"
+
 		writeError(w, http.StatusBadRequest, "request must be a JSON object")
 		return
 	}
 
 	if err := req.Validate(); err != nil {
+
+		telemetry.Outcome = "validation_failed"
+
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
+	telemetry.Model = SafeModelName(req.Model)
+
+	upstreamStart := time.Now()
+
 	resp, err := h.upstream.Chat(r.Context(), *req)
+
+	telemetry.Timing.UpstreamDuration = time.Since(upstreamStart)
+
 	if err != nil {
-		if r.Context().Err() != nil {
+
+		if ctxErr := r.Context().Err(); ctxErr != nil {
+			if errors.Is(ctxErr, context.DeadlineExceeded) {
+				telemetry.Outcome = "request_context_timeout"
+			} else {
+				telemetry.Outcome = "cancelled"
+			}
+
 			return
 		}
 
-		log.Printf("inference failed: %v", err)
+		logger.Error("inference_failed", "error_type", fmt.Sprintf("%T", err))
 
 		var netErr net.Error
 
 		if errors.Is(err, context.DeadlineExceeded) ||
 			(errors.As(err, &netErr) && netErr.Timeout()) {
+
+			telemetry.Outcome = "upstream_timeout"
+
 			writeError(w, http.StatusGatewayTimeout, "inference provider timed out")
 			return
 		}
+
+		telemetry.Outcome = "upstream_failure"
 
 		writeError(w, http.StatusBadGateway, "inference provider unavailable")
 		return
 	}
 
+	telemetry.Usage = resp.Usage
+
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+
+		telemetry.Outcome = "upstream_redirect"
+
 		writeError(w, http.StatusBadGateway, "unexpected inference provider redirect")
 		return
 	}
 
 	if err := setResponseWriteDeadline(w); err != nil {
-		log.Printf("failed to set response deadline: %v", err)
-		return
+
+		telemetry.Outcome = "deadline_failure"
+
+		panic(http.ErrAbortHandler)
 	}
 
 	if resp.ContentType != "" {
@@ -123,26 +208,35 @@ func (h *Handler) HandleChat(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(resp.StatusCode)
 
 	if _, err := w.Write(resp.Body); err != nil {
-		log.Printf("response write failed: %v", err)
+
+		telemetry.Outcome = "response_write_failure"
+
+		logger.Error("response_write_failed", "error_type", fmt.Sprintf("%T", err))
+
+		return
+	}
+
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		telemetry.Outcome = "success"
+	} else {
+		telemetry.Outcome = "upstream_http_error"
 	}
 }
 
-func handleDecodeError(w http.ResponseWriter, err error) {
+func classifyDecodeError(err error) (int, string, string) {
 	var sizeErr *http.MaxBytesError
 
 	if errors.As(err, &sizeErr) {
-		writeError(w, http.StatusRequestEntityTooLarge, "request body exceeds 4 MiB")
-		return
+		return http.StatusRequestEntityTooLarge, "request body exceeds 4 MiB", "request_too_large"
 	}
 
 	var netErr net.Error
 
 	if errors.As(err, &netErr) && netErr.Timeout() {
-		writeError(w, http.StatusRequestTimeout, "request body read timed out")
-		return
+		return http.StatusRequestTimeout, "request body read timed out", "request_read_timeout"
 	}
 
-	writeError(w, http.StatusBadRequest, "invalid JSON request body")
+	return http.StatusBadRequest, "invalid JSON request body", "invalid_request"
 }
 
 func writeError(w http.ResponseWriter, status int, message string) {
@@ -153,15 +247,14 @@ func writeError(w http.ResponseWriter, status int, message string) {
 
 func writeJSON(w http.ResponseWriter, status int, data any) {
 	if err := setResponseWriteDeadline(w); err != nil {
-		log.Printf("failed to set response deadline: %v", err)
-		return
+		panic(http.ErrAbortHandler)
 	}
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 
 	if err := json.NewEncoder(w).Encode(data); err != nil {
-		log.Printf("response encoding failed: %v", err)
+		return
 	}
 }
 

@@ -203,3 +203,91 @@ func TestUpstreamOversizedResponse(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
+
+func TestUpstreamTokenUsage(t *testing.T) {
+	tests := []struct {
+		name    string
+		payload string
+		want    *TokenUsage
+	}{
+		{
+			name: "usage present",
+			payload: `{
+				"id": "chatcmpl-test",
+				"object": "chat.completion",
+				"model": "llama3.2",
+				"choices": [{
+					"index": 0,
+					"message": {
+						"role": "assistant",
+						"content": "Hello"
+					},
+					"finish_reason": "stop"
+				}],
+				"usage": {
+					"prompt_tokens": 42,
+					"completion_tokens": 31,
+					"total_tokens": 73
+				}
+			}`,
+			want: &TokenUsage{
+				PromptTokens:     42,
+				CompletionTokens: 31,
+				TotalTokens:      73,
+			},
+		},
+		{
+			name:    "usage absent",
+			payload: mockResponse,
+			want:    nil,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(
+				http.HandlerFunc(func(
+					w http.ResponseWriter,
+					r *http.Request,
+				) {
+					w.Header().Set(
+						"Content-Type",
+						"application/json",
+					)
+
+					io.WriteString(w, tt.payload)
+				}),
+			)
+			defer server.Close()
+
+			client := NewUpstreamClient(server.URL)
+
+			resp, err := client.Chat(
+				context.Background(),
+				newTestChatRequest(),
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if string(resp.Body) != tt.payload {
+				t.Fatal("raw response was modified")
+			}
+
+			if tt.want == nil {
+				if resp.Usage != nil {
+					t.Fatal("expected absent token usage")
+				}
+				return
+			}
+
+			if resp.Usage == nil {
+				t.Fatal("expected token usage")
+			}
+
+			if *resp.Usage != *tt.want {
+				t.Fatalf("expected %+v, got %+v", *tt.want, *resp.Usage)
+			}
+		})
+	}
+}

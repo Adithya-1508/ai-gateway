@@ -23,6 +23,7 @@ type UpstreamResponse struct {
 	StatusCode  int
 	ContentType string
 	Body        []byte
+	Usage       *TokenUsage
 }
 
 func NewUpstreamClient(baseURL string) *UpstreamClient {
@@ -50,6 +51,10 @@ func (u *UpstreamClient) Chat(ctx context.Context, req ChatRequest) (*UpstreamRe
 
 	upstreamReq.Header.Set("Content-Type", "application/json")
 
+	if requestID := RequestIDFromContext(ctx); requestID != "" {
+		upstreamReq.Header.Set(RequestIDHeader, requestID)
+	}
+
 	resp, err := u.client.Do(upstreamReq)
 	if err != nil {
 		return nil, fmt.Errorf("upstream request failed: %w", err)
@@ -65,6 +70,8 @@ func (u *UpstreamClient) Chat(ctx context.Context, req ChatRequest) (*UpstreamRe
 		return nil, errors.New("upstream response exceeds maximum size")
 	}
 
+	var usage *TokenUsage
+
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		var completion ChatResponse
 
@@ -75,11 +82,14 @@ func (u *UpstreamClient) Chat(ctx context.Context, req ChatRequest) (*UpstreamRe
 		if err := completion.Validate(); err != nil {
 			return nil, fmt.Errorf("invalid upstream response: %w", err)
 		}
+
+		usage = completion.Usage
 	}
 
 	return &UpstreamResponse{
 		StatusCode:  resp.StatusCode,
 		ContentType: resp.Header.Get("Content-Type"),
 		Body:        body,
+		Usage:       usage,
 	}, nil
 }
