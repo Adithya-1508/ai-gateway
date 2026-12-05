@@ -2,12 +2,19 @@ package main
 
 import (
 	"log"
+	"log/slog"
 	"net/http"
+	"os"
 
 	"ai-gateway/internal/proxy"
 )
 
 func main() {
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
+		Level: slog.LevelInfo,
+	}))
+	slog.SetDefault(logger)
+
 	config, err := loadConfig()
 	if err != nil {
 		log.Fatalf("configuration error: %v", err)
