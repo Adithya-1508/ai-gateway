@@ -15,3 +15,8 @@ coverage.out
 
 # Logs
 *.log
+
+coverage.out
+coverage.html
+testdata/response.json
+testdata/oversized.json

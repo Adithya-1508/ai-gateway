@@ -65,6 +65,14 @@ func (u *UpstreamClient) Chat(ctx context.Context, req ChatRequest) (*UpstreamRe
 		return nil, errors.New("upstream response exceeds maximum size")
 	}
 
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		if !json.Valid(body) {
+			return nil, errors.New(
+				"upstream returned invalid JSON",
+			)
+		}
+	}
+
 	return &UpstreamResponse{
 		StatusCode:  resp.StatusCode,
 		ContentType: resp.Header.Get("Content-Type"),
