@@ -1,16 +1,28 @@
 package proxy
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"log"
+	"net"
 	"net/http"
 )
 
 const maxRequestBodySize = 4 * 1024 * 1024
 
-func HandleChat(w http.ResponseWriter, r *http.Request) {
+type Handler struct {
+	upstream *UpstreamClient
+}
+
+func NewHandler(upstream *UpstreamClient) *Handler {
+	return &Handler{
+		upstream: upstream,
+	}
+}
+
+func (h *Handler) HandleChat(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(
 		w, r.Body, maxRequestBodySize,
 	)
@@ -32,8 +44,7 @@ func HandleChat(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if req == nil {
-		writeError(w, http.StatusBadRequest,
-			"request must be a JSON object")
+		writeError(w, http.StatusBadRequest, "request must be a JSON object")
 		return
 	}
 
@@ -42,25 +53,51 @@ func HandleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status":        "validated",
-		"model":         req.Model,
-		"message_count": len(req.Messages),
-		"stream":        req.Stream,
-	})
+	resp, err := h.upstream.Chat(r.Context(), *req)
+	if err != nil {
+		if r.Context().Err() != nil {
+			return
+		}
+
+		log.Printf("inference failed: %v", err)
+
+		var netErr net.Error
+
+		if errors.Is(err, context.DeadlineExceeded) ||
+			(errors.As(err, &netErr) && netErr.Timeout()) {
+			writeError(w, http.StatusGatewayTimeout, "inference provider timed out")
+			return
+		}
+
+		writeError(w, http.StatusBadGateway, "inference provider unavailable")
+		return
+	}
+
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		writeError(w, http.StatusBadGateway, "unexpected inference provider redirect")
+		return
+	}
+
+	if resp.ContentType != "" {
+		w.Header().Set("Content-Type", resp.ContentType)
+	}
+
+	w.WriteHeader(resp.StatusCode)
+
+	if _, err := w.Write(resp.Body); err != nil {
+		log.Printf("response write failed: %v", err)
+	}
 }
 
 func handleDecodeError(w http.ResponseWriter, err error) {
 	var sizeErr *http.MaxBytesError
 
 	if errors.As(err, &sizeErr) {
-		writeError(w, http.StatusRequestEntityTooLarge,
-			"request body exceeds 4 MiB")
+		writeError(w, http.StatusRequestEntityTooLarge, "request body exceeds 4 MiB")
 		return
 	}
 
-	writeError(w, http.StatusBadRequest,
-		"invalid JSON request body")
+	writeError(w, http.StatusBadRequest, "invalid JSON request body")
 }
 
 func writeError(w http.ResponseWriter, status int, message string) {
