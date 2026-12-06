@@ -8,6 +8,7 @@ import (
 )
 
 const maxLoggedModelLength = 128
+const maxTelemetryAttributes = 14
 
 type RequestTiming struct {
 	Model            string
@@ -37,7 +38,10 @@ func EffectiveTokensPerSecond(usage *TokenUsage, duration time.Duration) (float6
 }
 
 func (t RequestTelemetry) Log(logger *slog.Logger) {
-	attributes := []slog.Attr{
+	attributes := make([]slog.Attr, 0, maxTelemetryAttributes)
+
+	attributes = append(
+		attributes,
 		slog.String("request_id", t.RequestID),
 		slog.String("model", t.Model),
 		slog.String("outcome", t.Outcome),
@@ -61,7 +65,7 @@ func (t RequestTelemetry) Log(logger *slog.Logger) {
 		),
 
 		slog.Bool("usage_available", t.Usage != nil),
-	}
+	)
 
 	if t.StatusCode != 0 {
 		attributes = append(

@@ -83,10 +83,6 @@ func (h *Handler) HandleChat(w http.ResponseWriter, r *http.Request) {
 
 	telemetry.RequestID = requestID
 
-	logger := slog.Default().With(
-		slog.String("request_id", requestID),
-	)
-
 	w.Header().Set(RequestIDHeader, requestID)
 
 	r = r.WithContext(WithRequestID(r.Context(), requestID))
@@ -165,7 +161,11 @@ func (h *Handler) HandleChat(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		logger.Error("inference_failed", "error_type", fmt.Sprintf("%T", err))
+		slog.Error(
+			"inference_failed",
+			"request_id", requestID,
+			"error_type", fmt.Sprintf("%T", err),
+		)
 
 		var netErr net.Error
 
@@ -211,7 +211,11 @@ func (h *Handler) HandleChat(w http.ResponseWriter, r *http.Request) {
 
 		telemetry.Outcome = "response_write_failure"
 
-		logger.Error("response_write_failed", "error_type", fmt.Sprintf("%T", err))
+		slog.Error(
+			"response_write_failed",
+			"request_id", requestID,
+			"error_type", fmt.Sprintf("%T", err),
+		)
 
 		return
 	}
