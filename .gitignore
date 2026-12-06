@@ -21,3 +21,7 @@ coverage.out
 coverage.html
 testdata/response.json
 testdata/oversized.json
+
+# Local performance profiling artifacts
+/profiles/
+*.prof
