@@ -143,3 +143,92 @@ jobs:
 
       - name: Verify module configuration
         run: go mod tidy -diff
+
+  postgres-integration:
+    name: PostgreSQL Integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+
+        env:
+          POSTGRES_USER: gateway
+          POSTGRES_PASSWORD: gateway_ci_test
+          POSTGRES_DB: gateway
+
+        ports:
+          - 5432:5432
+
+        options: >-
+          --health-cmd "pg_isready -U gateway -d gateway"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
+    env:
+      TEST_DATABASE_URL: postgres://gateway:gateway_ci_test@127.0.0.1:5432/gateway?sslmode=disable
+      CGO_ENABLED: "1"
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Install PostgreSQL client
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client
+
+      - name: Apply database migrations
+        run: |
+          set -euo pipefail
+
+          for migration in migrations/*.sql; do
+            echo "Applying $migration"
+
+            psql "$TEST_DATABASE_URL" \
+              -v ON_ERROR_STOP=1 \
+              --single-transaction \
+              -f "$migration"
+          done
+
+      - name: Verify database constraints
+        run: |
+          psql "$TEST_DATABASE_URL" \
+            -v ON_ERROR_STOP=1 \
+            -f tests/sql/request_logs_constraints.sql
+
+
+      - name: Run PostgreSQL integration tests
+        run: |
+          set -euo pipefail
+
+          test -n "$TEST_DATABASE_URL"
+
+          go test -v -count=1 \
+            ./internal/storage/postgres | tee postgres-tests.log
+
+          if grep -q -- "--- SKIP:" postgres-tests.log; then
+            echo "Mandatory PostgreSQL tests were skipped"
+            exit 1
+          fi
+
+      - name: Run PostgreSQL race detection
+        run: |
+          go test -race -count=1 \
+            ./internal/storage/postgres
+
+      - name: Verify test record cleanup
+        run: |
+          count=$(psql "$TEST_DATABASE_URL" \
+            -At -c "SELECT COUNT(*) FROM request_logs;")
+
+          if [ "$count" != "0" ]; then
+            echo "Unexpected remaining records: $count"
+            exit 1
+          fi

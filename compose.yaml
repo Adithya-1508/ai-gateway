@@ -20,9 +20,8 @@ services:
       start_period: 10s  
 
     volumes:
-      - postgres_data:/var/lib/postgresql/data
-      - ./migrations/001_init.sql:/docker-entrypoint-initdb.d/001_init.sql:ro
-      - ./migrations/002_add_streaming.sql:/docker-entrypoint-initdb.d/002_add_streaming.sql:ro
+    - postgres_data:/var/lib/postgresql/data
+    - ./migrations:/docker-entrypoint-initdb.d:ro
 
 volumes:
   postgres_data:

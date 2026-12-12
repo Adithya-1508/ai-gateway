@@ -16,6 +16,7 @@ type Config struct {
 	Address               string
 	OllamaURL             string
 	MaxConcurrentRequests int
+	DatabaseURL           string
 }
 
 func loadConfig() (Config, error) {
@@ -42,6 +43,8 @@ func loadConfig() (Config, error) {
 
 		config.MaxConcurrentRequests = capacity
 	}
+
+	config.DatabaseURL = strings.TrimSpace(os.Getenv("DATABASE_URL"))
 
 	return config, nil
 }
