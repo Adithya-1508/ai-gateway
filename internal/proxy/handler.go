@@ -12,12 +12,14 @@ import (
 	"time"
 )
 
+const telemetryPersistenceTimeout = 250 * time.Millisecond
 const maxRequestBodySize = 4 * 1024 * 1024
 const responseWriteTimeout = 10 * time.Second
 
 type Handler struct {
 	upstream  *UpstreamClient
 	admission *AdmissionController
+	store     TelemetryStore
 }
 
 func NewHandler(upstream *UpstreamClient) *Handler {
@@ -31,15 +33,23 @@ func NewHandler(upstream *UpstreamClient) *Handler {
 }
 
 func NewHandlerWithCapacity(upstream *UpstreamClient, maxConcurrent int) (*Handler, error) {
-	admission, err := NewAdmissionController(maxConcurrent)
+	return NewHandlerWithStore(upstream, maxConcurrent, NoopTelemetryStore{})
+}
 
+func NewHandlerWithStore(upstream *UpstreamClient, maxConcurrent int, store TelemetryStore) (*Handler, error) {
+	admission, err := NewAdmissionController(maxConcurrent)
 	if err != nil {
 		return nil, err
+	}
+
+	if store == nil {
+		return nil, errors.New("telemetry store is required")
 	}
 
 	return &Handler{
 		upstream:  upstream,
 		admission: admission,
+		store:     store,
 	}, nil
 }
 
@@ -71,6 +81,8 @@ func (h *Handler) HandleChat(w http.ResponseWriter, r *http.Request) {
 			logger.Error("response_delivery_failed", "failure", telemetry.DeliveryFailure, "outcome", telemetry.Outcome)
 		}
 		telemetry.Log(slog.Default())
+
+		h.persistTelemetry(r.Context(), telemetry)
 	}()
 
 	requestID, err := NewRequestID()
@@ -272,4 +284,27 @@ func setResponseWriteDeadline(w http.ResponseWriter) error {
 	}
 
 	return err
+}
+
+func (h *Handler) persistTelemetry(ctx context.Context, telemetry RequestTelemetry) {
+	// No valid request identity is available.
+	if telemetry.RequestID == "" {
+		return
+	}
+
+	persistCtx, cancel := context.WithTimeout(
+		context.WithoutCancel(ctx),
+		telemetryPersistenceTimeout,
+	)
+	defer cancel()
+
+	if err := h.store.Save(persistCtx, telemetry); err != nil {
+		slog.Error(
+			"telemetry_persistence_failed",
+			"request_id", telemetry.RequestID,
+			"outcome", telemetry.Outcome,
+			"error_type", fmt.Sprintf("%T", err),
+			"timeout", errors.Is(err, context.DeadlineExceeded),
+		)
+	}
 }

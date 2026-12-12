@@ -64,3 +64,48 @@ func TestLoadConfigConcurrency(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadConfigDatabaseURL(t *testing.T) {
+	tests := []struct {
+		name  string
+		value string
+		want  string
+	}{
+		{
+			name:  "disabled",
+			value: "",
+			want:  "",
+		},
+		{
+			name:  "whitespace",
+			value: "   ",
+			want:  "",
+		},
+		{
+			name:  "configured",
+			value: "postgres://localhost/gateway",
+			want:  "postgres://localhost/gateway",
+		},
+		{
+			name:  "trimmed",
+			value: " postgres://localhost/gateway ",
+			want:  "postgres://localhost/gateway",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("DATABASE_URL", tt.value)
+			t.Setenv("MAX_CONCURRENT_REQUESTS", "2")
+
+			config, err := loadConfig()
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if config.DatabaseURL != tt.want {
+				t.Fatal("unexpected database configuration")
+			}
+		})
+	}
+}
